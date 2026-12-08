@@ -4,20 +4,23 @@ Un petit inspecteur HTTPS pour lire ce qui se passe **pendant** une négociation
 Il ne fait aucune requête HTTP et ne suit aucune redirection.
 
 ```text
-+--------------------------------------------------------------------------------+
-| TLS SCOPE  /  L'inspecteur de poignees de main HTTPS                           |
-| example.com:443  |  OpenSSL 3.5                                                |
-|                                                                                |
-| [01  /  NEGOCIE]                                                               |
-| >> TLS 1.3 / echange de cles post-quantique hybride                            |
-| Suite                TLS_AES_128_GCM_SHA256                                    |
-| Chiffrement AEAD     AES_128_GCM                                               |
-| Hachage HKDF         SHA256                                                    |
-| Echange de cles      X25519MLKEM768                                            |
-| Signature TLS        rsa_pss_rsae_sha256                                       |
-| ALPN                 h2                                                        |
-| Certificat           chaine et identite verifiees                              |
-+--------------------------------------------------------------------------------+
+======================================================================
+  TLS SCOPE  /  HTTPS
+  example.com:443
+  OpenSSL 3.5.0
+======================================================================
+
+  [OK]  TLS 1.3 / Certificat verifie
+  PQC  Echange de cles post-quantique hybride
+
+  01  NEGOCIATION
+  --------------------------------------------------------------------
+  Suite                TLS_AES_128_GCM_SHA256
+  Echange de cles      X25519MLKEM768
+  Chiffrement AEAD     AES_128_GCM
+  Hachage HKDF         SHA256
+  Signature TLS        rsa_pss_rsae_sha256
+  ALPN                 h2
 ```
 
 *Extrait illustratif, pas une mesure d'un site réel.*
@@ -32,6 +35,7 @@ la version avec laquelle Python a été compilé.
 ```sh
 python3 tls_scope.py https://example.com
 python3 tls_scope.py example.com --compare
+python3 tls_scope.py example.com --color never
 python3 tls_scope.py example.com --json
 python3 tls_scope.py exemple.interne:8443 --ca-file autorite-interne.pem
 ```
@@ -43,6 +47,11 @@ Homebrew et indiquer son chemin si nécessaire.
 brew install openssl@3
 python3 tls_scope.py example.com --openssl "$(brew --prefix openssl@3)/bin/openssl"
 ```
+
+Le rapport s'adapte à la largeur du terminal. Par défaut, la couleur est active
+sur un terminal compatible et désactivée si la sortie est redirigée ou si
+`NO_COLOR` est défini avec une valeur non vide. `--color always` et
+`--color never` permettent de choisir explicitement. `--json` reste sans couleur.
 
 ## Lire le rapport
 

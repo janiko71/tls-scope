@@ -1,5 +1,7 @@
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
@@ -7,7 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import tls_scope as tls
 
@@ -101,11 +103,51 @@ class OfflineTests(unittest.TestCase):
         self.assertTrue(result["certificate_verified"])
         self.assertEqual(result["group"], "X25519MLKEM768")
         self.assertEqual(result["hkdf_hash"], "SHA256")
-        report = tls.render({"target": "example.com", "openssl": "OpenSSL 3.5",
-                             "negotiated": result, "comparisons": []})
-        self.assertIn("TLS 1.3 / echange de cles post-quantique hybride", report)
-        self.assertTrue(report.isascii())
-        self.assertEqual({len(line) for line in report.splitlines()}, {82})
+        data = {"target": "example.com", "openssl": "OpenSSL 3.5",
+                "negotiated": result, "comparisons": []}
+        plain = tls.render(data, width=76)
+        colored = tls.render(data, width=76, color=True)
+        self.assertIn("[OK]  TLS 1.3 / Certificat verifie", plain)
+        self.assertIn("PQC  Echange de cles post-quantique hybride", plain)
+        self.assertTrue(plain.isascii())
+        self.assertNotIn("\x1b", plain)
+        self.assertIn("\x1b[1;35m", colored)
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", colored), plain)
+        for width in (24, 40, 76, 120):
+            self.assertLessEqual(max(map(len, tls.render(data, width=width).splitlines())), width)
+
+    def test_color_precedence(self):
+        tty, redirect = Mock(), Mock()
+        tty.isatty.return_value = True
+        redirect.isatty.return_value = False
+        self.assertTrue(tls.color_enabled("auto", tty, {}))
+        self.assertFalse(tls.color_enabled("auto", redirect, {}))
+        self.assertFalse(tls.color_enabled("auto", tty, {"NO_COLOR": "1"}))
+        self.assertFalse(tls.color_enabled("auto", tty, {"TERM": "dumb"}))
+        self.assertTrue(tls.color_enabled("always", redirect, {"NO_COLOR": "1"}))
+        self.assertFalse(tls.color_enabled("never", tty, {}))
+
+    def test_json_is_never_decorated(self):
+        failed = {"ok": False, "error": "negociation echouee"}
+        version = subprocess.CompletedProcess([], 0, "OpenSSL 3.5.0", "")
+        with patch.object(tls.shutil, "which", return_value="/usr/bin/openssl"), \
+                patch.object(tls, "run", return_value=version), \
+                patch.object(tls, "suite_names", return_value={}), \
+                patch.object(tls, "handshake", return_value=failed), \
+                patch("builtins.print") as output:
+            self.assertEqual(tls.main(["example.com", "--json", "--color", "always"]), 1)
+        payload, = output.call_args.args
+        self.assertNotIn("\x1b", payload)
+        self.assertEqual(json.loads(payload)["negotiated"], failed)
+
+    def test_failure_diagnostic_is_sanitized_and_wrapped(self):
+        data = {"target": "example.com", "openssl": "OpenSSL 3.5",
+                "negotiated": {"ok": False, "error": "\x1b[31m" + "x" * 100},
+                "comparisons": []}
+        plain = tls.render(data, width=32)
+        self.assertIn("[ECHEC]", plain)
+        self.assertNotIn("\x1b", plain)
+        self.assertLessEqual(max(map(len, plain.splitlines())), 32)
 
     def test_verify_failure_never_reports_success(self):
         for status, output in ((0, example_transcript().replace("Verify return code", "other")),

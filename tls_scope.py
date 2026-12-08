@@ -409,72 +409,131 @@ def ascii_text(value):
                    for c in normalized if not unicodedata.combining(c))
 
 
-def render(report):
-    width = 78
-    rule = "+" + "-" * (width + 2) + "+"
-    rows = [rule]
+PALETTE = {
+    "brand": "1;36", "section": "1;36", "rule": "36", "muted": "2",
+    "emphasis": "1", "verified": "1;32", "pqc": "1;35",
+    "warning": "1;33", "error": "1;31",
+}
 
-    def line(value=""):
-        for part in textwrap.wrap(ascii_text(value), width) or [""]:
-            rows.append("| " + part.ljust(width) + " |")
 
-    def section(value):
-        line()
-        line("[" + value + "]")
+def color_enabled(mode, stream, env):
+    if mode != "auto":
+        return mode == "always"
+    return stream.isatty() and not env.get("NO_COLOR") and env.get("TERM") != "dumb"
 
-    def row(title, value):
-        line(f"{title:<19}  {value if value is not None else '-'}")
 
-    line("TLS SCOPE  /  L'inspecteur de poignees de main HTTPS")
-    line(f'{report["target"]}  |  {report["openssl"]}')
+def render(report, *, width=88, color=False):
+    """Render a terminal report. Width always refers to visible ASCII columns."""
+    width = max(24, min(width, 92))
+    rows = []
+    indent = "  "
+
+    def paint(value, role):
+        if color and role and value.strip():
+            return f"\x1b[{PALETTE[role]}m{value}\x1b[0m"
+        return value
+
+    def wrap(value, columns):
+        return textwrap.wrap(ascii_text(value), columns, break_on_hyphens=False) or [""]
+
+    def line(value="", role=None, margin=indent):
+        for part in wrap(value, width - len(margin)):
+            rows.append(margin + paint(part, role) if part else "")
+
+    def label_value(title, value, *, title_role="muted", value_role=None, margin=indent):
+        label_width = 21
+        prefix = margin + title.ljust(label_width)
+        if width - len(prefix) < 20:
+            line(title, title_role, margin)
+            line(value if value is not None else "Non observe", value_role, margin + indent)
+            return
+        parts = wrap(value if value is not None else "Non observe", width - len(prefix))
+        rows.append(margin + paint(title.ljust(label_width), title_role)
+                    + paint(parts[0], value_role))
+        for part in parts[1:]:
+            rows.append(" " * len(prefix) + paint(part, value_role))
+
+    def section(number, title):
+        rows.append("")
+        line(f"{number}  {title}", "section")
+        line("-" * (width - len(indent)), "rule")
+
+    line("=" * width, "rule", margin="")
+    rows.append("  " + paint("TLS SCOPE", "brand") + "  "
+                + paint("/  HTTPS", "muted"))
+    line(f'{report["target"]}', "emphasis")
+    line(report["openssl"], "muted")
+    line("=" * width, "rule", margin="")
+
     main = report["negotiated"]
-    section("01  /  NEGOCIE")
+    rows.append("")
     if not main["ok"]:
-        row("Echec", main["error"])
-    else:
-        line(f'>> {main["version"]} / {main["pq"]}')
-        row("Suite", main["suite"])
-        if main["bulk_cipher"]:
-            row("Chiffrement AEAD", main["bulk_cipher"])
-            row("Hachage HKDF", main["hkdf_hash"])
-        row("Echange de cles", main["group"])
-        row("Signature TLS", main["signature"])
-        row("ALPN", main["alpn"])
-        row("Certificat", "chaine et identite verifiees")
-        for key, title in (("subject", "Sujet"), ("issuer", "Emetteur"),
-                           ("valid_from", "Valide depuis"), ("valid_until", "Expire le"),
-                           ("public_key_algorithm", "Cle publique X.509"),
-                           ("x509_signature", "Signature X.509"),
-                           ("sha256", "Empreinte SHA-256")):
-            if main["certificate"].get(key):
-                row(title, main["certificate"][key])
-        section("02  /  OFFRE CLIENT")
-        for index, offer in enumerate(main["client_hellos"], 1):
-            line(f'ClientHello #{index}' +
-                 (" (apres HelloRetryRequest)" if index > 1 and
-                  main["hello_retry_request"] else ""))
-            for key, title in (("versions", "Versions"), ("suites", "Suites"),
-                               ("groups", "Groupes"), ("key_shares", "Parts envoyees"),
-                               ("signatures", "Signatures TLS"),
-                               ("certificate_signatures", "Signatures X.509"),
-                               ("alpn", "ALPN proposes")):
-                values = offer[key]
-                row(title, ", ".join(values) if values else
-                    ("extension absente" if values is None else "-"))
-        for warning in main["warnings"]:
-            line("Note: " + warning)
+        line("[ECHEC]  Negociation non confirmee", "error")
+        section("01", "DIAGNOSTIC")
+        line(main["error"])
+        return "\n".join(rows)
+
+    line(f'[OK]  {main["version"]} / Certificat verifie', "verified")
+    pq = main["pq"]
+    pq_role = ("pqc" if pq.startswith("echange de cles post-quantique")
+               else "warning" if "indetermine" in pq or "obsolete" in pq else "muted")
+    line("PQC  " + pq[0].upper() + pq[1:], pq_role)
+
+    section("01", "NEGOCIATION")
+    label_value("Suite", main["suite"], value_role="emphasis")
+    label_value("Echange de cles", main["group"], value_role="pqc" if pq_role == "pqc" else None)
+    if main["bulk_cipher"]:
+        label_value("Chiffrement AEAD", main["bulk_cipher"])
+        label_value("Hachage HKDF", main["hkdf_hash"])
+    label_value("Signature TLS", main["signature"])
+    label_value("ALPN", main["alpn"])
+
+    section("02", "CERTIFICAT")
+    label_value("Verification", "Chaine et identite confirmees")
+    for key, title in (("subject", "Sujet"), ("issuer", "Emetteur"),
+                       ("valid_from", "Valide depuis"), ("valid_until", "Expire le"),
+                       ("public_key_algorithm", "Cle publique X.509"),
+                       ("x509_signature", "Signature X.509"),
+                       ("sha256", "Empreinte SHA-256")):
+        if main["certificate"].get(key):
+            label_value(title, main["certificate"][key])
+
+    section("03", "OFFRE CLIENT")
+    for index, offer in enumerate(main["client_hellos"], 1):
+        if index > 1:
+            rows.append("")
+        line(f"ClientHello #{index}" +
+             (" / apres HelloRetryRequest" if index > 1 and main["hello_retry_request"] else ""),
+             "emphasis")
+        for key, title in (("versions", "Versions"), ("suites", "Suites"),
+                           ("groups", "Groupes"), ("key_shares", "Parts envoyees"),
+                           ("signatures", "Signatures TLS"),
+                           ("certificate_signatures", "Signatures X.509"),
+                           ("alpn", "ALPN proposes")):
+            values = offer[key]
+            label_value(title, ", ".join(values) if values else
+                        ("Extension absente" if values is None else "-"))
+    for warning in main["warnings"]:
+        line("Note - " + warning, "warning")
+
     if report["comparisons"]:
-        section("03  /  PROFILS TESTES COTE SERVEUR")
+        section("04", "PROFILS TESTES COTE SERVEUR")
         for result in report["comparisons"]:
-            line(("[OK] " if result["ok"] else "[--] ") + result["profile"])
+            badge, role = ("[OK]", "verified") if result["ok"] else ("[--]", "warning")
+            profile_margin = indent + " " * (len(badge) + 2)
+            profile = wrap(result["profile"], width - len(profile_margin))
+            rows.append(indent + paint(badge, role) + "  " + profile[0])
+            rows.extend(profile_margin + part for part in profile[1:])
             if result["ok"]:
-                line("     " + " / ".join(filter(None, (result["version"], result["suite"],
-                                                          result["group"]))))
+                line(" / ".join(filter(None, (result["version"], result["suite"], result["group"]))),
+                     "muted", profile_margin)
             else:
-                line("     Non confirme - " + result["error"])
-    line()
-    line("PQC = echange de cles seulement. Un echec de test ne prouve pas une absence.")
-    rows.append(rule)
+                line("Non confirme - " + result["error"], "muted", profile_margin)
+
+    rows.append("")
+    line("PQC decrit l'echange de cles, pas la signature du certificat.", "muted")
+    if report["comparisons"]:
+        line("Un test non confirme ne prouve pas une absence de support.", "muted")
     return "\n".join(rows)
 
 
@@ -493,6 +552,8 @@ def main(argv=None):
     parser.add_argument("target", type=target, help="nom, hote:port ou URL HTTPS")
     parser.add_argument("--compare", action="store_true", help="sept connexions de comparaison")
     parser.add_argument("--json", action="store_true", help="rapport JSON")
+    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
+                        help="couleurs ANSI du rapport terminal (defaut: auto)")
     parser.add_argument("--timeout", type=positive_timeout, default=5.0,
                         help="delai par connexion en secondes (defaut: 5)")
     parser.add_argument("--openssl", default="openssl", help="chemin du binaire OpenSSL")
@@ -521,7 +582,11 @@ def main(argv=None):
             for name, flags in profiles:
                 measured = handshake(exe, args.target, args.timeout, suites, args.ca_file, flags)
                 report["comparisons"].append({"profile": name, **measured})
-        print(json.dumps(report, indent=2) if args.json else render(report))
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            width = shutil.get_terminal_size((88, 24)).columns if sys.stdout.isatty() else 88
+            print(render(report, width=width, color=color_enabled(args.color, sys.stdout, os.environ)))
         return 0 if report["negotiated"]["ok"] else 1
     except (OSError, subprocess.TimeoutExpired) as error:
         print("TLS Scope: " + ascii_text(error), file=sys.stderr)
